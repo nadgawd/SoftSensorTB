@@ -93,25 +93,24 @@ function pruneColumns(field, value, schema) {
   return (value || []).map((row) => (names.has(row.from) ? row : { ...row, from: '' }))
 }
 
-/**
- * With `linkTarget` the target field always shows the workbench target when the version has it:
- * a split is looked up by that target, so a form set to another one would save or need a split
- * the workbench never finds.
- */
-export function formValues(tool, edits, schema, app, { linkTarget = false } = {}) {
+export function formValues(tool, edits, schema, app) {
   const values = {}
   for (const field of tool.fields) {
-    const linked = linkTarget && field.app_default === 'target' && appDefault(field, schema, app) !== undefined
+    if (field.fixed) {
+      // The workbench target from the Variables table, never an edit ('' when the version cannot use it).
+      values[field.name] = appDefault(field, schema, app) ?? ''
+      continue
+    }
     // The split is always the one the Split panel shows, never an older edit.
-    const edited = !linked && field.widget !== 'split' && Object.prototype.hasOwnProperty.call(edits || {}, field.name)
+    const edited = field.widget !== 'split' && Object.prototype.hasOwnProperty.call(edits || {}, field.name)
     values[field.name] = edited ? pruneColumns(field, edits[field.name], schema) : fieldDefault(field, schema, app)
   }
   return values
 }
 
-/** Whether a tool's target is the workbench target (the split and the tools that use it). */
-export function linksTarget(tool) {
-  return Boolean(tool) && (tool.panel === 'split' || tool.fields.some((f) => f.widget === 'split'))
+/** Whether a tool needs the workbench target and the version cannot give it one. */
+export function needsTarget(tool, values) {
+  return tool.fields.some((f) => f.fixed && f.required && !values[f.name])
 }
 
 function checkRange(field, n) {

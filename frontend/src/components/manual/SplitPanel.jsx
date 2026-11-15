@@ -170,7 +170,6 @@ export default function SplitPanel({
   assistantBusy,
   onBusyChange,
   onResult,
-  onTargetChange,
 }) {
   const { theme } = useTheme()
   const colors = useMemo(() => plotColors(theme), [theme])
@@ -178,9 +177,10 @@ export default function SplitPanel({
   const tool = useMemo(() => (tools || []).find((t) => t.name === TOOL), [tools])
   const app = useMemo(() => ({ targetVariable, selectedFeatures, timeColumn }), [targetVariable, selectedFeatures, timeColumn])
   const values = useMemo(
-    () => (tool ? formValues(tool, edits[TOOL], schema, app, { linkTarget: true }) : {}),
+    () => (tool ? formValues(tool, edits[TOOL], schema, app) : {}),
     [tool, edits, schema, app],
   )
+  const context = useMemo(() => ({ targetVariable }), [targetVariable])
 
   const [errors, setErrors] = useState({})
   const [running, setRunning] = useState(false)
@@ -345,7 +345,6 @@ export default function SplitPanel({
 
   function setField(name, value) {
     onEdit(TOOL, name, value)
-    if (name === 'target_column' && value) onTargetChange?.(value)
     if (errors[name]) setErrors((prev) => ({ ...prev, [name]: undefined }))
   }
 
@@ -486,7 +485,7 @@ export default function SplitPanel({
       {!schema && schemaLoading ? (
         <p className="manual-hint">Loading columns…</p>
       ) : (
-        <ToolForm tool={formTool} values={values} onChange={setField} schema={schema} errors={errors} />
+        <ToolForm tool={formTool} values={values} onChange={setField} schema={schema} errors={errors} context={context} />
       )}
 
       <div className="split-plot-bar">
@@ -705,7 +704,7 @@ export default function SplitPanel({
           type="button"
           className="btn-signal"
           onClick={save}
-          disabled={busy || !schema || !datasetVersionId || Boolean(preview.data?.problem) || (custom && !ranges.length)}
+          disabled={busy || !schema || !datasetVersionId || !target || Boolean(preview.data?.problem) || (custom && !ranges.length)}
         >
           {running ? <>Saving… <Elapsed /></> : saved ? 'Save as the new split' : 'Save the split'}
         </button>
@@ -714,6 +713,8 @@ export default function SplitPanel({
           <span className="manual-hint">Upload a dataset in Step 1 first.</span>
         ) : assistantBusy ? (
           <span className="manual-hint">The assistant is working on this dataset; wait for it to finish.</span>
+        ) : !target ? (
+          <span className="manual-hint">Pick a target in the Variables table first.</span>
         ) : (
           <span className="manual-hint">Saving replaces the split training uses; models trained before keep their own rows.</span>
         )}

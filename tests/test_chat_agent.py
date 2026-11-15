@@ -266,6 +266,51 @@ def test_execution_agent_streams_steps_and_applies_feature_selection(monkeypatch
     assert "TI1_lag1" in client.prompts[2][0]["content"].split("UI STATE")[1]
 
 
+def _run_with_ui(monkeypatch, script, ui):
+    client = ScriptedClient(script)
+    ctx = DatasetContext("v1", "rolling_aggregate", 300, [(c, "double", c in NUMERIC) for c in COLUMNS])
+    dispatched = []
+
+    async def fake_dispatch(name, args, version_id):
+        dispatched.append((name, args))
+        return {"selected_features": ["TI1"], "target_column": args.get("target_column")}
+
+    async def fake_ctx(_vid):
+        return ctx
+
+    monkeypatch.setattr(execution_agent, "get_llm_client", lambda **_k: client)
+    monkeypatch.setattr(execution_agent, "load_dataset_context", fake_ctx)
+    monkeypatch.setattr(execution_agent, "_dispatch_tool", fake_dispatch)
+
+    async def collect():
+        return [e async for e in execution_agent.run_execution_agent("select features", "v1", ui_context=json.dumps(ui))]
+
+    return asyncio.run(collect()), dispatched, client
+
+
+def test_feature_selection_and_modeling_keep_the_workbench_target(monkeypatch):
+    events, dispatched, client = _run_with_ui(monkeypatch, [
+        [_chunk(tool=(0, "c1", "select_k_best", '{"target_column": "T2", "k": 2}'))],
+        [_chunk(tool=(0, "c2", "drop_collinear_features", '{"threshold": 0.9}'))],
+        [_chunk("Done.")],
+    ], {"targetVariable": "S"})
+    ends = [e["data"] for e in events if e["event"] == "tool_end"]
+    assert not ends[0]["ok"] and "set_model_features" in ends[0]["summary"]
+    # The refused call never ran; the one without a target got the workbench's.
+    assert dispatched == [("drop_collinear_features", {"threshold": 0.9, "target_column": "S"})]
+    assert events[-1]["data"]["target_variable"] is None
+    assert "always use it" in client.prompts[0][0]["content"]
+
+
+def test_a_fixed_target_tool_run_without_a_target_sets_it(monkeypatch):
+    events, dispatched, _ = _run_with_ui(monkeypatch, [
+        [_chunk(tool=(0, "c1", "select_k_best", '{"target_column": "T2", "k": 2}'))],
+        [_chunk("Done.")],
+    ], {})
+    assert dispatched == [("select_k_best", {"target_column": "T2", "k": 2})]
+    assert events[-1]["data"]["target_variable"] == "T2"
+
+
 def test_execution_agent_streams_reasoning_and_replays_it(monkeypatch):
     client = ScriptedClient([
         [_chunk(reasoning="The user wants lags. "), _chunk(reasoning="Query first."),

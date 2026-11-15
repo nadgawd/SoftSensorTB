@@ -263,10 +263,30 @@ function SplitField({ split, id }) {
   return <p id={id} className="manual-hint">No split yet: split the data in step 1 above first.</p>
 }
 
+/** The workbench target from the Variables table; feature selection and modeling cannot pick another. */
+function TargetField({ field, value, target, id }) {
+  if (value) {
+    return (
+      <p id={id} className="manual-split-field">
+        <strong>{value}</strong> · change it in the Variables table
+      </p>
+    )
+  }
+  if (target) {
+    return (
+      <p id={id} className="manual-error">
+        The target {target} is not a {field.numeric_only ? 'numeric ' : ''}column of this version. Pick another one in the Variables table.
+      </p>
+    )
+  }
+  return <p id={id} className="manual-hint">No target yet: mark a column as Target in the Variables table.</p>
+}
+
 function FieldControl({ field, value, onChange, schema, values, id, context }) {
   if (!schema && ['column', 'columns', 'mapping', 'dataset'].includes(field.widget)) {
     return <p className="manual-hint">Columns appear once a dataset is loaded.</p>
   }
+  if (field.fixed) return <TargetField field={field} value={value} target={context?.targetVariable} id={id} />
   switch (field.widget) {
     case 'split':
       return <SplitField split={context?.split} id={id} />
@@ -367,7 +387,7 @@ function Field({ tool, field, value, values, onChange, schema, error, optionHelp
       <FieldControl field={field} value={value} onChange={onChange} schema={schema} values={values} id={id} context={context} />
       {note && <p className="manual-option-help">{note}</p>}
       {field.help && <SyntaxHelp help={field.help} onUse={onChange} />}
-      {!note && !field.help && field.description && field.widget !== 'split' && (
+      {!note && !field.help && field.description && field.widget !== 'split' && !field.fixed && (
         <p className="manual-hint manual-desc" title={field.description}>{field.description}</p>
       )}
       {error && <p className="manual-error">{error}</p>}

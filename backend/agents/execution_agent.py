@@ -58,6 +58,17 @@ _REPEAT_NOTE = (
     "is above. Use it and continue with the next step, or answer if you are done."
 )
 _ALL_TOOL_SCHEMAS = [*LLM_TOOL_SCHEMAS, *UI_TOOL_SCHEMAS]
+# Feature selection and modeling share one target, set in the Variables table
+# (or by set_model_features): selecting features for one column and training on
+# another, or a split the workbench cannot find, is never what the user meant.
+FIXED_TARGET_TOOLS = frozenset({
+    "select_features_rfe",
+    "select_k_best",
+    "drop_collinear_features",
+    "select_features_model",
+    "split_data",
+    "train_soft_sensor",
+})
 _MAX_ARGS_CHARS = 400
 _MAX_SUMMARY_CHARS = 240
 # Every round resends the whole conversation, so tool results are what grows
@@ -428,13 +439,6 @@ def _update_ui_state(
         state["ui_update_required"] = True
         return
 
-    if tool_name == "split_data" and isinstance(result, dict) and result.get("target_column"):
-        # The workbench looks up the split of its target, so a split for another one becomes the target.
-        state["target_variable"] = result["target_column"]
-        state["target_changed"] = True
-        state["ui_update_required"] = True
-        return
-
     if tool_name in _METRIC_TOOLS and isinstance(result, dict):
         state["model_metrics"] = {
             "model_id": result.get("model_id"),
@@ -462,6 +466,32 @@ def _update_ui_state(
         }
         if "new_version_id" in result:
             state["active_dataset_version_id"] = result["new_version_id"]
+        state["ui_update_required"] = True
+
+
+def _fixed_target_arguments(tool_name: str, arguments: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
+    """``arguments`` on the workbench target (see FIXED_TARGET_TOOLS); refuses another target."""
+    current = state.get("target_variable")
+    if tool_name not in FIXED_TARGET_TOOLS or not current:
+        return arguments
+    wanted = arguments.get("target_column")
+    if not wanted:
+        return {**arguments, "target_column": current}
+    if wanted != current:
+        raise ValueError(
+            f"The target is {current!r} (set in the Variables table); feature selection and modeling "
+            f"always use it. To work on {wanted!r}, call {SET_MODEL_FEATURES} with "
+            f"target_column={wanted!r} first, or use {current!r}."
+        )
+    return arguments
+
+
+def _adopt_target(state: dict[str, Any], tool_name: str, arguments: dict[str, Any]) -> None:
+    """A fixed-target tool run while no target was set makes its target the workbench's."""
+    wanted = arguments.get("target_column")
+    if tool_name in FIXED_TARGET_TOOLS and wanted and wanted != state.get("target_variable"):
+        state["target_variable"] = wanted
+        state["target_changed"] = True
         state["ui_update_required"] = True
 
 
@@ -508,6 +538,7 @@ async def run_tool_manually(
     result = await _dispatch_tool(tool_name, arguments, dataset_version_id)
     state = _new_ui_state(dataset_version_id)
     _update_ui_state(state, tool_name=tool_name, result=result)
+    _adopt_target(state, tool_name, arguments)
     message = result[1] if isinstance(result, tuple) and len(result) == 2 else _summarize_tool_result(tool_name, result)
     return {
         "tool": tool_name,
@@ -807,7 +838,9 @@ async def run_execution_agent(
                     result = _run_ui_tool(name, arguments, ctx, ui_state)
                     features_changed = True
                 else:
+                    arguments = _fixed_target_arguments(name, arguments, ui_state)
                     result = await _dispatch_tool(name, arguments, ui_state["active_dataset_version_id"])
+                    _adopt_target(ui_state, name, arguments)
                 _update_ui_state(ui_state, tool_name=name, result=result)
                 payload = _serialize_tool_result(name, result)
                 end = {

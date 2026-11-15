@@ -142,7 +142,8 @@ def render_ui_state(ui: dict[str, Any]) -> str:
     metrics = ui.get("modelMetrics") or {}
     lines = [
         "UI STATE (what the user has selected in the workbench):",
-        f"  target variable: {target or 'not selected'}",
+        f"  target variable: {target or 'not selected'}"
+        + (" (feature selection, splitting and training always use it; change it with set_model_features)" if target else ""),
         f"  selected features: {features if features else 'none selected'}",
     ]
     if metrics.get("model_id"):

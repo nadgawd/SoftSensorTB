@@ -4,7 +4,7 @@ import Elapsed from '../Elapsed'
 import { errorDetail, runManualTool } from '../../api/client'
 import { shortcutLabel } from '../../utils/keys'
 import { useDatasetSchema } from '../../hooks/useManualTools'
-import { buildArguments, formValues, linksTarget } from '../../lib/manualForm'
+import { buildArguments, formValues, needsTarget } from '../../lib/manualForm'
 
 const PREFERRED_TOOL = {
   ingestion: 'inspect_data',
@@ -96,7 +96,6 @@ export default function ManualTools({
   assistantBusy,
   onBusyChange,
   onResult,
-  onTargetChange,
 }) {
   const { schema, error: schemaError, loading: schemaLoading } = useDatasetSchema(datasetVersionId, modelKey)
   const [errors, setErrors] = useState({})
@@ -115,11 +114,10 @@ export default function ManualTools({
     () => ({ targetVariable, selectedFeatures, timeColumn, modelId: modelKey, splitId: split?.split?.split_id }),
     [targetVariable, selectedFeatures, timeColumn, modelKey, split],
   )
-  const context = useMemo(() => ({ split }), [split])
-  const linkTarget = linksTarget(tool)
+  const context = useMemo(() => ({ split, targetVariable }), [split, targetVariable])
   const values = useMemo(
-    () => (tool ? formValues(tool, edits[tool.name], schema, app, { linkTarget }) : {}),
-    [tool, edits, schema, app, linkTarget],
+    () => (tool ? formValues(tool, edits[tool.name], schema, app) : {}),
+    [tool, edits, schema, app],
   )
 
   if (specError) {
@@ -139,12 +137,13 @@ export default function ManualTools({
   // A train run switches to the test tool; its status line stays visible there.
   const toolStatus = status && (status.tool === tool.name || NEXT_TOOL[status.tool] === tool.name) ? status : null
   const isRunning = running !== null
+  const noTarget = needsTarget(tool, values)
   const needsSplit = tool.fields.some((f) => f.widget === 'split' && !values[f.name])
+  const blocked = noTarget || needsSplit
   const edited = Boolean(edits[tool.name] && Object.keys(edits[tool.name]).length)
 
   function setField(name, value) {
     onEdit(tool.name, name, value)
-    if (linkTarget && value && tool.fields.some((f) => f.name === name && f.app_default === 'target')) onTargetChange?.(value)
     if (toolErrors[name]) {
       setErrors((prev) => ({ ...prev, [tool.name]: { ...prev[tool.name], [name]: undefined } }))
     }
@@ -219,7 +218,7 @@ export default function ManualTools({
           onKeyDown={(e) => {
             if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
               e.preventDefault()
-              if (!isRunning && !assistantBusy && schema && !needsSplit) run()
+              if (!isRunning && !assistantBusy && schema && !blocked) run()
             }
           }}
         >
@@ -233,7 +232,7 @@ export default function ManualTools({
             context={context}
           />
           <div className="manual-actions">
-            <button type="submit" className="btn-signal" disabled={isRunning || assistantBusy || !schema || needsSplit}
+            <button type="submit" className="btn-signal" disabled={isRunning || assistantBusy || !schema || blocked}
               title={`Run (${shortcutLabel('Enter')})`}>
               {running === tool.name ? <>Running… <Elapsed /></> : RUN_LABELS[tool.kind] || 'Run'}
             </button>
@@ -244,6 +243,8 @@ export default function ManualTools({
               <span className="manual-hint">Upload a dataset in Step 1 to run tools.</span>
             ) : assistantBusy ? (
               <span className="manual-hint">The assistant is working on this dataset; wait for it to finish.</span>
+            ) : noTarget ? (
+              <span className="manual-hint">Pick a target in the Variables table first.</span>
             ) : needsSplit ? (
               <span className="manual-hint">
                 {split?.loading

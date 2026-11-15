@@ -184,6 +184,20 @@ def test_manual_spec_is_served(client):  # noqa: F811
     assert {t["name"] for t in body["tools"]} == set(TOOL_FUNCTIONS)
 
 
+def test_feature_selection_and_modeling_share_the_fixed_target():
+    fixed = {
+        name for name, spec in _SPECS.items()
+        if any(f["name"] == "target_column" and f.get("fixed") for f in spec["fields"])
+    }
+    assert fixed == {
+        "select_features_rfe", "select_k_best", "drop_collinear_features",
+        "select_features_model", "split_data", "train_soft_sensor",
+    }
+    # LDA's class column and preprocessing's target encoding stay free.
+    for name in ("reduce_dimensions", "encode_categorical", "balance_data"):
+        assert not any(f.get("fixed") for f in _SPECS[name]["fields"])
+
+
 def test_schema_endpoint_lists_columns(client):  # noqa: F811
     alice = new_user()
     version = upload(client, alice, body=_csv())["dataset_version_id"]

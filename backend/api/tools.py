@@ -21,6 +21,7 @@ from backend.agents.execution_agent import (
     _MUTATING_TOOLS,
     _PLOT_TOOLS,
     _TABLE_TOOLS,
+    FIXED_TARGET_TOOLS,
     run_tool_manually,
 )
 from backend.auth import User, get_current_user
@@ -849,6 +850,9 @@ def _field_spec(tool: str, name: str, raw: dict[str, Any], required: bool, defs:
         spec["numeric_only"] = True
     if name in ui.get("app_defaults", {}):
         spec["app_default"] = ui["app_defaults"][name]
+    if name == "target_column" and tool in FIXED_TARGET_TOOLS:
+        # Shown, not picked: the workbench target from the Variables table.
+        spec["fixed"] = True
     if name in ui.get("show_when", {}):
         spec["show_when"] = ui["show_when"][name]
     return spec
