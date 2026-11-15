@@ -170,13 +170,17 @@ export default function SplitPanel({
   assistantBusy,
   onBusyChange,
   onResult,
+  onTargetChange,
 }) {
   const { theme } = useTheme()
   const colors = useMemo(() => plotColors(theme), [theme])
   const { schema, error: schemaError, loading: schemaLoading } = useDatasetSchema(datasetVersionId, modelKey)
   const tool = useMemo(() => (tools || []).find((t) => t.name === TOOL), [tools])
   const app = useMemo(() => ({ targetVariable, selectedFeatures, timeColumn }), [targetVariable, selectedFeatures, timeColumn])
-  const values = useMemo(() => (tool ? formValues(tool, edits[TOOL], schema, app) : {}), [tool, edits, schema, app])
+  const values = useMemo(
+    () => (tool ? formValues(tool, edits[TOOL], schema, app, { linkTarget: true }) : {}),
+    [tool, edits, schema, app],
+  )
 
   const [errors, setErrors] = useState({})
   const [running, setRunning] = useState(false)
@@ -341,6 +345,7 @@ export default function SplitPanel({
 
   function setField(name, value) {
     onEdit(TOOL, name, value)
+    if (name === 'target_column' && value) onTargetChange?.(value)
     if (errors[name]) setErrors((prev) => ({ ...prev, [name]: undefined }))
   }
 
@@ -456,7 +461,7 @@ export default function SplitPanel({
         ) : split?.outdated ? (
           <p className="manual-error">The last split no longer fits this data: {split.outdatedReason}. Split again.</p>
         ) : (
-          <p className="manual-hint">No split saved yet for this data.</p>
+          <p className="manual-hint">No split saved yet{target ? ` for ${target}` : ''} on this data.</p>
         )}
         {split?.error && <p className="manual-error">{split.error}</p>}
       </div>

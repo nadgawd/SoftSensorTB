@@ -428,6 +428,13 @@ def _update_ui_state(
         state["ui_update_required"] = True
         return
 
+    if tool_name == "split_data" and isinstance(result, dict) and result.get("target_column"):
+        # The workbench looks up the split of its target, so a split for another one becomes the target.
+        state["target_variable"] = result["target_column"]
+        state["target_changed"] = True
+        state["ui_update_required"] = True
+        return
+
     if tool_name in _METRIC_TOOLS and isinstance(result, dict):
         state["model_metrics"] = {
             "model_id": result.get("model_id"),
@@ -512,6 +519,7 @@ async def run_tool_manually(
         "table_preview": state["table_preview"],
         "table_title": state["table_title"],
         "model_metrics": state["model_metrics"],
+        "target_variable": state["target_variable"] if state.get("target_changed") else None,
         "tool_calls_made": [tool_name],
     }
 
@@ -605,6 +613,10 @@ async def _stream_completion(
                 call["function"]["name"] += tc.function.name
             if tc.function and tc.function.arguments:
                 call["function"]["arguments"] += tc.function.arguments
+            # Gemini's thought signature, which it needs back with the call (see llm_client).
+            extra = (getattr(tc, "model_extra", None) or {}).get("extra_content")
+            if extra:
+                call["extra_content"] = extra
 
 
 def _is_recoverable(err: Exception) -> bool:
@@ -839,7 +851,7 @@ async def run_execution_agent(
             "table_title": ui_state["table_title"],
             "model_metrics": ui_state["model_metrics"],
             "selected_features": ui_state["selected_features"] if features_changed else None,
-            "target_variable": ui_state["target_variable"] if features_changed else None,
+            "target_variable": ui_state["target_variable"] if features_changed or ui_state.get("target_changed") else None,
             "tool_calls_made": tool_calls_made,
         }
     }

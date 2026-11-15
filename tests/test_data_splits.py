@@ -232,6 +232,8 @@ def test_split_then_train_then_test_then_export(client, storage):  # noqa: F811
 
     saved = _run(client, alice, v1, "split_data", **CUSTOM, rest="validation")
     assert saved["message"].startswith("Saved a custom split") and "validation 50" in saved["message"]
+    # The workbench looks up the split of its target, so saving one makes its target the workbench's.
+    assert saved["target_variable"] == "y" and saved["ui_update_required"] is True
     split = client.get(f"/datasets/versions/{v1}/split", params={"target": "y"}, headers=h).json()["split"]
     sid = split["split_id"]
     assert split["counts"] == {"train": 148, "validation": 50, "test": 40, "unused": 2}

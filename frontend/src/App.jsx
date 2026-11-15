@@ -662,6 +662,7 @@ export default function App() {
             assistantBusy,
             onBusyChange: setToolsBusy,
             onResult: handleToolResult,
+            onTargetChange: setTargetVariable,
             split: dataSplit,
           }}
           resultTable={resultTable}

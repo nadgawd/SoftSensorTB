@@ -60,3 +60,31 @@ def test_strip_reasoning_leaves_other_fields_and_input_alone():
     assert MESSAGES[1]["reasoning_content"] == "hmm"
     untouched = {"messages": [{"role": "user", "content": "x"}]}
     assert llm_client._strip_reasoning(untouched) is untouched
+
+
+def _call(name, signature=None):
+    call = {"id": name, "type": "function", "function": {"name": name, "arguments": "{}"}}
+    if signature:
+        call["extra_content"] = {"google": {"thought_signature": signature}}
+    return call
+
+
+def test_gemini_gets_its_signature_back_and_a_placeholder_for_other_models_calls():
+    messages = [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "", "tool_calls": [_call("a", "real")]},
+        {"role": "tool", "content": "{}", "tool_call_id": "a"},
+        {"role": "assistant", "content": "", "tool_calls": [_call("b"), _call("c")]},
+        {"role": "tool", "content": "{}", "tool_call_id": "b"},
+    ]
+    google = llm_client._tool_call_extras({"messages": messages}, "google")["messages"]
+    assert google[1]["tool_calls"][0]["extra_content"]["google"]["thought_signature"] == "real"
+    assert google[3]["tool_calls"][0]["extra_content"]["google"]["thought_signature"] == llm_client._PLACEHOLDER_SIGNATURE
+    assert "extra_content" not in google[3]["tool_calls"][1]
+    assert "extra_content" not in messages[3]["tool_calls"][0]
+
+    groq = llm_client._tool_call_extras({"messages": messages}, "groq")["messages"]
+    assert all("extra_content" not in c for m in groq if m.get("tool_calls") for c in m["tool_calls"])
+    assert messages[1]["tool_calls"][0]["extra_content"]["google"]["thought_signature"] == "real"
+    plain = {"messages": [{"role": "user", "content": "x"}]}
+    assert llm_client._tool_call_extras(plain, "google") is plain

@@ -4,7 +4,7 @@ import Elapsed from '../Elapsed'
 import { errorDetail, runManualTool } from '../../api/client'
 import { shortcutLabel } from '../../utils/keys'
 import { useDatasetSchema } from '../../hooks/useManualTools'
-import { buildArguments, formValues } from '../../lib/manualForm'
+import { buildArguments, formValues, linksTarget } from '../../lib/manualForm'
 
 const PREFERRED_TOOL = {
   ingestion: 'inspect_data',
@@ -96,6 +96,7 @@ export default function ManualTools({
   assistantBusy,
   onBusyChange,
   onResult,
+  onTargetChange,
 }) {
   const { schema, error: schemaError, loading: schemaLoading } = useDatasetSchema(datasetVersionId, modelKey)
   const [errors, setErrors] = useState({})
@@ -115,9 +116,10 @@ export default function ManualTools({
     [targetVariable, selectedFeatures, timeColumn, modelKey, split],
   )
   const context = useMemo(() => ({ split }), [split])
+  const linkTarget = linksTarget(tool)
   const values = useMemo(
-    () => (tool ? formValues(tool, edits[tool.name], schema, app) : {}),
-    [tool, edits, schema, app],
+    () => (tool ? formValues(tool, edits[tool.name], schema, app, { linkTarget }) : {}),
+    [tool, edits, schema, app, linkTarget],
   )
 
   if (specError) {
@@ -142,6 +144,7 @@ export default function ManualTools({
 
   function setField(name, value) {
     onEdit(tool.name, name, value)
+    if (linkTarget && value && tool.fields.some((f) => f.name === name && f.app_default === 'target')) onTargetChange?.(value)
     if (toolErrors[name]) {
       setErrors((prev) => ({ ...prev, [tool.name]: { ...prev[tool.name], [name]: undefined } }))
     }
@@ -242,7 +245,11 @@ export default function ManualTools({
             ) : assistantBusy ? (
               <span className="manual-hint">The assistant is working on this dataset; wait for it to finish.</span>
             ) : needsSplit ? (
-              <span className="manual-hint">Save a split in step 1 above first.</span>
+              <span className="manual-hint">
+                {split?.loading
+                  ? 'Loading the saved split…'
+                  : `Save a split${values.target_column ? ` for ${values.target_column}` : ''} in step 1 above first.`}
+              </span>
             ) : (
               KIND_NOTES[tool.kind] && <span className="manual-hint">{KIND_NOTES[tool.kind]}</span>
             )}

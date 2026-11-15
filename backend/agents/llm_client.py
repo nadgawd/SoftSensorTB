@@ -98,6 +98,42 @@ def _strip_reasoning(kwargs: dict[str, Any]) -> dict[str, Any]:
     return call
 
 
+# Gemini 3 refuses a tool call sent back without the thought signature it came
+# with; calls another model made get this placeholder, which Google documents
+# for exactly that case.
+_PLACEHOLDER_SIGNATURE = "skip_thought_signature_validator"
+
+
+def _signed(call: dict[str, Any]) -> bool:
+    return bool(((call.get("extra_content") or {}).get("google") or {}).get("thought_signature"))
+
+
+def _tool_call_extras(kwargs: dict[str, Any], provider: str) -> dict[str, Any]:
+    """Tool calls as ``provider`` takes them: Gemini needs a signature on each step, others no ``extra_content``."""
+    messages = kwargs.get("messages") or []
+    steps = [
+        i for i, m in enumerate(messages)
+        if isinstance(m, dict) and m.get("role") == "assistant" and m.get("tool_calls")
+    ]
+    if not steps:
+        return kwargs
+    out = list(messages)
+    changed = False
+    for i in steps:
+        calls = [dict(c) for c in out[i]["tool_calls"]]
+        if provider == "google":
+            if any(_signed(c) for c in calls):
+                continue
+            calls[0]["extra_content"] = {"google": {"thought_signature": _PLACEHOLDER_SIGNATURE}}
+        else:
+            if not any("extra_content" in c for c in calls):
+                continue
+            calls = [{k: v for k, v in c.items() if k != "extra_content"} for c in calls]
+        out[i] = {**out[i], "tool_calls": calls}
+        changed = True
+    return {**kwargs, "messages": out} if changed else kwargs
+
+
 def _local_vllm_config(agent_type: str) -> dict[str, str] | None:
     base_url = os.getenv("LOCAL_LLM_BASE_URL", "").strip()
     if not base_url:
@@ -120,22 +156,25 @@ def _openrouter_model(env: str, default: str) -> str:
     return os.getenv(env, "").strip() or default
 
 
-# Gemini uses the "-latest" aliases: pinned versions get retired for new keys
-# (gemini-2.5-* returned 404 in Sep 2026). Cerebras' free tier now answers 402.
+# Pinned Gemini versions get retired for new keys (gemini-2.5-* returned 404 in
+# Sep 2026), which only costs a fast 404; "gemini-flash-latest" took 60-120 s a
+# call in Nov 2026, so it is the last resort. Groq's free tier skips the
+# execution agent's ~30k-token requests (see _request_ceiling). Cerebras' free
+# tier answers 402.
 def _cloud_cascades(agent_type: str) -> list[dict[str, str]]:
     if agent_type == "execution":
         return [
             {"provider": "groq", "model": "qwen/qwen3.8-27b"},
-            {"provider": "openrouter", "model": _openrouter_model("OPENROUTER_EXECUTION_MODEL", "qwen/qwen3.8-27b:free")},
-            {"provider": "openrouter", "model": "nvidia/nemotron-3-super-120b-a12b:free"},
-            {"provider": "google", "model": "gemini-flash-latest"},
+            {"provider": "google", "model": "gemini-3.5-flash"},
             {"provider": "google", "model": "gemini-flash-lite-latest"},
+            {"provider": "openrouter", "model": _openrouter_model("OPENROUTER_EXECUTION_MODEL", "nvidia/nemotron-3.5-lightning:free")},
+            {"provider": "google", "model": "gemini-flash-latest"},
             {"provider": "groq", "model": "openai/gpt-oss-20b"},
         ]
     if agent_type == "knowledge":
         return [
             {"provider": "groq", "model": "qwen/qwen3.8-27b"},
-            {"provider": "google", "model": "gemini-flash-latest"},
+            {"provider": "google", "model": "gemini-3.5-flash"},
             {"provider": "google", "model": "gemini-flash-lite-latest"},
             {"provider": "openrouter", "model": _openrouter_model("OPENROUTER_KNOWLEDGE_MODEL", "google/gemma-4-31b-it:free")},
             {"provider": "groq", "model": "openai/gpt-oss-120b"},
@@ -326,8 +365,9 @@ class FallbackChatCompletions:
                     f"Skipping {provider} due to missing {provider_cfg['api_key_env']}"
                 )
                 continue
+            # One retry for a passing 429 / 5xx; the next model is a better bet than a third try.
             client = AsyncOpenAI(
-                api_key=api_key, base_url=provider_cfg["base_url"], timeout=CLOUD_TIMEOUT
+                api_key=api_key, base_url=provider_cfg["base_url"], timeout=CLOUD_TIMEOUT, max_retries=1
             )
             self.clients.append(
                 {"client": client, "model": c["model"], "provider": provider}
@@ -361,6 +401,7 @@ class FallbackChatCompletions:
                 call_kwargs = _local_call_kwargs(kwargs, think)
             else:
                 call_kwargs = _strip_reasoning(kwargs)
+            call_kwargs = _tool_call_extras(call_kwargs, config["provider"])
             call_kwargs, too_large = _fit_to_ceiling(call_kwargs, _request_ceiling(config["provider"]))
             if call_kwargs is None:
                 logger.info("Skipping %s: %s", name, too_large)
