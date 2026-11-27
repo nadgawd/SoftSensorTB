@@ -174,6 +174,17 @@ def test_when_every_model_fails_each_reason_is_kept(monkeypatch):
     assert info.value.failures[1] == "google gemini-flash-latest: 429 quota exceeded"
 
 
+def test_a_model_whose_reply_broke_off_is_skipped_for_the_rest_of_the_run(monkeypatch):
+    completions, (groq, google) = _groq_then(monkeypatch)
+    ask = [{"role": "user", "content": "hi"}]
+    assert asyncio.run(completions.create(messages=ask)) == "groq"
+    assert completions.drop_answering() == "groq openai/gpt-oss-20b"
+    assert asyncio.run(completions.create(messages=ask)) == "google"
+    assert groq.calls == 1
+    # With every model dropped there is nothing left to switch to.
+    assert completions.drop_answering() is None
+
+
 def test_health_is_reprobed_once_stale(cascade, monkeypatch):
     async def scenario():
         await cascade.ask()

@@ -34,6 +34,7 @@ from backend.services.lineage_service import (
 )
 from backend.mcp_server.plots import EXTRA_PLOT_TYPES, build_extra_figure
 from backend.mcp_server.safe_expr import FUNCTIONS as SAFE_FUNCTIONS, assert_safe_expression
+from backend.services.profile import OUTLIER_Z, count_outliers, robust_scale
 from backend.storage import get_storage
 
 # ---------------------------------------------------------------------------
@@ -72,6 +73,7 @@ class LimitDirection(str, Enum):
 
 
 class OutlierMethod(str, Enum):
+    robust_z = "robust_z"
     z_score = "z_score"
     iqr = "iqr"
     winsorize = "winsorize"
@@ -228,6 +230,7 @@ class RemoveMissingDataArgs(BaseModel):
 
 
 _DEFAULT_OUTLIER_THRESHOLDS = {
+    OutlierMethod.robust_z: OUTLIER_Z,
     OutlierMethod.z_score: 3.0,
     OutlierMethod.iqr: 1.5,
     OutlierMethod.winsorize: 0.05,
@@ -251,14 +254,18 @@ class RemoveOutliersArgs(BaseModel):
     method: OutlierMethod = Field(
         ...,
         description=(
-            "z_score and iqr find outliers beyond a z-score or IQR fence, then drop the rows "
-            "or cap the values at the fence (see action); winsorize caps the lowest and highest "
-            "threshold fraction at those percentiles; clip caps values to lower_bound / upper_bound."
+            "robust_z, z_score and iqr find outliers beyond a fence, then drop the rows or cap the "
+            "values at the fence (see action). robust_z (median ± threshold × robust SD from the MAD) "
+            "is the rule the Data quality step counts outliers with, and one pass removes what it "
+            "counts; z_score uses the mean and SD, which the outliers themselves inflate. winsorize "
+            "caps the lowest and highest threshold fraction at those percentiles; clip caps values "
+            "to lower_bound / upper_bound."
         ),
     )
     threshold: Optional[float] = Field(
         default=None,
         description=(
+            f"For robust_z: robust z-score cutoff (default {OUTLIER_Z:g}, as the Data quality step). "
             "For z_score: absolute z-score cutoff (default 3). "
             "For iqr: multiplier on the IQR fence (default 1.5). "
             "For winsorize: fraction capped in each tail, below 0.5 (default 0.05)."
@@ -1953,7 +1960,13 @@ async def remove_outliers(
             fences: dict[str, tuple[float, float]] = {}
             for col in args.columns:
                 series = df[col]
-                if args.method == OutlierMethod.z_score:
+                if args.method == OutlierMethod.robust_z:
+                    robust = robust_scale(series.to_numpy(dtype="float64", na_value=np.nan))
+                    if robust is None:
+                        continue
+                    median, scale = robust
+                    fences[col] = (median - args.threshold * scale, median + args.threshold * scale)
+                elif args.method == OutlierMethod.z_score:
                     std = series.std(ddof=0)
                     if std == 0 or pd.isna(std):
                         continue
@@ -1978,13 +1991,27 @@ async def remove_outliers(
             else:
                 mask = pd.Series(True, index=df.index)
                 for col, (lower, upper) in fences.items():
-                    mask &= df[col].between(lower, upper)
+                    # A missing reading is not an outlier: sparse lab targets would lose most rows.
+                    mask &= df[col].between(lower, upper) | df[col].isna()
+                parameters["keep_missing"] = True
                 result = df.loc[mask].copy()
                 removed = len(df) - len(result)
                 summary = (
                     f"Removed {removed} outlier row(s) using {args.method.value} "
                     f"(threshold={args.threshold}) on columns {args.columns}; "
                     f"rows {len(df)} → {len(result)}."
+                )
+            left = {
+                col: n for col in args.columns
+                if (n := count_outliers(result[col].to_numpy(dtype="float64", na_value=np.nan)))
+            }
+            if left:
+                summary += (
+                    f" The Data quality step still counts outliers (beyond {OUTLIER_Z:g} robust SD) in "
+                    + ", ".join(f"{col}: {n}" for col, n in left.items())
+                    + ("; the median and spread moved once the extremes went, so run it again to catch them."
+                       if args.method == OutlierMethod.robust_z and args.threshold <= OUTLIER_Z
+                       else f"; method robust_z with threshold {OUTLIER_Z:g} removes those.")
                 )
         return await _persist_new_version(
             db,
@@ -4621,7 +4648,9 @@ LLM_TOOL_SCHEMAS: list[dict[str, Any]] = [
     _openai_tool_schema(
         name="remove_outliers",
         description=(
-            "Handle outliers in selected numeric columns: z_score (absolute standard deviations, "
+            "Handle outliers in selected numeric columns: robust_z (median ± robust SD from the MAD, "
+            f"default {OUTLIER_Z:g}; the rule the Data quality step counts outliers with, so use it "
+            "when the user wants those outliers gone), z_score (absolute standard deviations, "
             "default 3) or iqr (IQR fence multiplier, default 1.5) either drop the outlier rows "
             "(action=drop) or cap the values at the fence (action=cap); winsorize caps each tail "
             "at a percentile (tail fraction, default 0.05); clip caps values to fixed "

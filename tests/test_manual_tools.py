@@ -630,6 +630,25 @@ def test_outliers_can_be_capped_or_clipped(client):  # noqa: F811
     assert _run(client, alice, version, "remove_outliers", columns=["x"], method="clip").status_code == 422
 
 
+def test_robust_z_removes_what_the_data_quality_step_counts(client):  # noqa: F811
+    rng = np.random.default_rng(3)
+    x = np.concatenate([rng.normal(size=400), np.linspace(8, 30, 20)])
+    y = np.where(np.arange(420) % 2 == 0, x * 2, np.nan)  # a sparse lab column
+    alice = new_user()
+    body = pd.DataFrame({"x": x, "y": y}).to_csv(index=False).encode()
+    version = upload(client, alice, body=body)["dataset_version_id"]
+
+    # The mean and SD are inflated by the outliers themselves, so 3 SD leaves some.
+    plain = _ok(_run(client, alice, version, "remove_outliers", columns=["x"], method="z_score"))
+    assert "Data quality step still counts outliers" in plain["message"] and "robust_z" in plain["message"]
+
+    robust = _ok(_run(client, alice, version, "remove_outliers", columns=["x"], method="robust_z"))
+    assert "rows 420 → 400" in robust["message"] and "still counts" not in robust["message"]
+    # A row without a reading is not an outlier.
+    sparse = _ok(_run(client, alice, version, "remove_outliers", columns=["y"], method="robust_z"))
+    assert "rows 420 → 410" in sparse["message"]
+
+
 def test_label_and_ordered_encoding(client):  # noqa: F811
     alice = new_user()
     version = upload(client, alice, body=_messy_csv(), name="messy.csv")["dataset_version_id"]

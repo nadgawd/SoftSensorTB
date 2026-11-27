@@ -445,10 +445,10 @@ MANUAL_TOOLS: dict[str, dict[str, Any]] = {
         "label": "Outliers (drop, cap, clip)",
         "steps": ("quality",),
         "numeric": ("columns",),
-        "defaults": {"method": "iqr"},
+        "defaults": {"method": "robust_z"},
         "show_when": {
-            "threshold": {"method": ["z_score", "iqr", "winsorize"]},
-            "action": {"method": ["z_score", "iqr"]},
+            "threshold": {"method": ["robust_z", "z_score", "iqr", "winsorize"]},
+            "action": {"method": ["robust_z", "z_score", "iqr"]},
             "lower_bound": {"method": ["clip"]},
             "upper_bound": {"method": ["clip"]},
         },

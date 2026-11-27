@@ -24,6 +24,9 @@ from backend.agents.ui_tools import SET_MODEL_FEATURES, UI_TOOL_SCHEMAS, apply_f
 from backend.mcp_server import LLM_TOOL_SCHEMAS, TOOL_FUNCTIONS
 
 MAX_TOOL_ROUNDS = 20
+# Tries of one model turn: the first, then after a reply broke off (next model) or
+# the request was too large (shorter context).
+_MAX_ATTEMPTS = 3
 
 # An answer that reports work as done. When no tool ran this turn, such a claim
 # is invented — typically the model copying the shape of an earlier reply in
@@ -516,6 +519,8 @@ async def _dispatch_tool(
 ) -> Any:
     if tool_name not in TOOL_FUNCTIONS:
         raise ValueError(f"Unknown tool: {tool_name!r}")
+    # Models send null for arguments they mean to leave out; the defaults apply then, as in manual runs.
+    arguments = {k: v for k, v in arguments.items() if v is not None}
     args = _inject_dataset_version(tool_name, arguments, active_dataset_version_id)
     fn = TOOL_FUNCTIONS[tool_name]
     result = fn(**args)
@@ -622,6 +627,22 @@ async def _stream_completion(
         stream=True,
         think=think,
     )
+    try:
+        async for chunk in _chunks(stream, sink):
+            yield chunk
+    except Exception as exc:  # noqa: BLE001
+        raise StreamFailed(exc) from exc
+
+
+class StreamFailed(RuntimeError):
+    """The model's reply broke off after it started (e.g. Groq rejecting a tool call's arguments)."""
+
+    def __init__(self, cause: Exception):
+        self.cause = cause
+        super().__init__(str(cause))
+
+
+async def _chunks(stream: Any, sink: dict[str, Any]) -> AsyncGenerator[tuple[str, str], None]:
     async for chunk in stream:
         if not chunk.choices:
             continue
@@ -657,6 +678,19 @@ def _is_recoverable(err: Exception) -> bool:
         "too large", "per-request limit", "tokens per minute", "rate limit",
         "internal server error", "upstream error", "413", "429", "500", "502", "503", "504", "529",
     ))
+
+
+def _drop_failed_model(client: Any, err: Exception) -> Optional[str]:
+    """After a reply broke off mid-stream, skip its model for this run; its name, or None."""
+    if not isinstance(err, StreamFailed):
+        return None
+    drop = getattr(client.chat.completions, "drop_answering", None)
+    return drop() if drop else None
+
+
+def _short(err: Exception) -> str:
+    text = " ".join(str(err).split())
+    return text[:120] + "…" if len(text) > 120 else text
 
 
 def _api_error_message(err: Exception) -> str:
@@ -733,27 +767,37 @@ async def run_execution_agent(
         }
         yield {"event": "status", "data": "Reviewing tool results" if tool_calls_made else "Planning"}
 
-        sink: dict[str, Any] = {"content": "", "reasoning": "", "tool_calls": {}}
-        try:
-            async for kind, text in _stream_completion(client, messages, 4096, sink, think, tools):
-                yield {"event": kind, "data": text}
-        except Exception as api_err:  # noqa: BLE001
-            if not _is_recoverable(api_err) or sink["content"]:
-                final_message = _api_error_message(api_err)
-                yield {"event": "token", "data": final_message}
-                break
-            # Too large, rate-limited or an upstream crash: drop earlier chat turns and
-            # shorten this turn's tool results, keeping its progress, and retry once.
-            yield {"event": "status", "data": "Model call failed — retrying with a shorter context"}
-            messages = _tight_messages(messages, user_msg)
+        sink: dict[str, Any] = {}
+        failure: Optional[str] = None
+        tightened = False
+        for _attempt in range(_MAX_ATTEMPTS):
             sink = {"content": "", "reasoning": "", "tool_calls": {}}
             try:
-                async for kind, text in _stream_completion(client, messages, 2048, sink, think, tools):
+                async for kind, text in _stream_completion(client, messages, 2048 if tightened else 4096, sink, think, tools):
                     yield {"event": kind, "data": text}
-            except Exception as retry_err:  # noqa: BLE001
-                final_message = _api_error_message(retry_err)
-                yield {"event": "token", "data": final_message}
+                failure = None
                 break
+            except Exception as api_err:  # noqa: BLE001
+                failure = _api_error_message(api_err)
+                dropped = _drop_failed_model(client, api_err)
+                if dropped:
+                    status = f"{dropped} broke off its reply ({_short(api_err)}) — trying the next model"
+                elif _is_recoverable(api_err) and not tightened:
+                    # Too large, rate-limited or an upstream crash: drop earlier chat turns and
+                    # shorten this turn's tool results, keeping its progress.
+                    tightened = True
+                    messages = _tight_messages(messages, user_msg)
+                    status = "Model call failed — retrying with a shorter context"
+                else:
+                    break
+                if sink["content"]:
+                    # The broken reply's text would otherwise stay above the retried one.
+                    yield {"event": "retract", "data": ""}
+                yield {"event": "status", "data": status}
+        if failure:
+            final_message = failure
+            yield {"event": "token", "data": final_message}
+            break
 
         current_content = sink["content"]
         tool_calls = list(sink["tool_calls"].values())

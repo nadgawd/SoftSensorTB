@@ -26,7 +26,7 @@ import pandas as pd
 from backend.mcp_server import eda_tools as eda
 from backend.mcp_server import manipulation_tools as mt
 from backend.mcp_server.safe_expr import assert_safe_expression
-from backend.services.profile import detect_time_column
+from backend.services.profile import detect_time_column, robust_scale
 
 # Carried through every step so live rows can be matched to their outputs.
 ROW_ID = "__softsensor_row__"
@@ -456,7 +456,13 @@ class OutlierOp(Op):
             return
         for col in self.columns:
             series = parent[col]
-            if self.method == "z_score":
+            if self.method == "robust_z":
+                robust = robust_scale(series.to_numpy(dtype="float64", na_value=np.nan))
+                if robust is None:
+                    continue
+                median, scale = robust
+                self.bounds[col] = (median - threshold * scale, median + threshold * scale)
+            elif self.method == "z_score":
                 std = series.std(ddof=0)
                 if std == 0 or pd.isna(std):
                     continue
@@ -467,6 +473,8 @@ class OutlierOp(Op):
                 iqr = q3 - q1
                 self.bounds[col] = (q1 - threshold * iqr, q3 + threshold * iqr)
         self.is_filter = params.get("action", "drop") == "drop"
+        # Versions made before rows with a missing reading were kept have no such parameter.
+        self.keep_missing = bool(params.get("keep_missing"))
 
     def requires(self, needed):
         return set(self.bounds) - {self.ctx.target} if self.is_filter else set()
@@ -480,7 +488,7 @@ class OutlierOp(Op):
             keep = pd.Series(True, index=out.index)
             for col, (lower, upper) in self.bounds.items():
                 if col in out.columns:
-                    keep &= out[col].between(lower, upper)
+                    keep &= out[col].between(lower, upper) | (self.keep_missing & out[col].isna())
             return out.loc[keep].reset_index(drop=True)
         for col, (lower, upper) in self.bounds.items():
             if col in out.columns:

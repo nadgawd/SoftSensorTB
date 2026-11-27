@@ -207,7 +207,10 @@ def _build_cascades(agent_type: str) -> list[dict[str, str]]:
 # The local server is reached through a laptop tunnel that may be off. Connect
 # fails fast; reads stay long enough for a thinking-mode first token.
 LOCAL_TIMEOUT = httpx.Timeout(connect=3.0, read=180.0, write=30.0, pool=10.0)
-CLOUD_TIMEOUT = httpx.Timeout(120.0, connect=10.0)
+# Replies stream, so `read` bounds the wait for the next chunk, not the whole reply.
+# Free tiers stall: gemini-3.5-flash took 46 s for one word and gemini-flash-latest
+# 56 s to answer 503 in Nov 2026; the next model is quicker than waiting.
+CLOUD_TIMEOUT = httpx.Timeout(connect=10.0, read=30.0, write=30.0, pool=10.0)
 _BREAKER_S = 30.0
 _FRESH_S = 30.0
 _PROBE_TIMEOUT_S = 3.0
@@ -341,6 +344,10 @@ class AllProvidersFailed(RuntimeError):
 class FallbackChatCompletions:
     def __init__(self, cascades: list[dict[str, str]]):
         self.clients: list[dict[str, Any]] = []
+        # A streamed reply can fail after create() returned (Groq checks tool-call arguments
+        # against the schema mid-stream), so the caller drops that model for the rest of its run.
+        self.answering: Optional[int] = None
+        self.dropped: set[int] = set()
         for c in cascades:
             provider = c["provider"]
             if provider == "local_vllm":
@@ -365,13 +372,27 @@ class FallbackChatCompletions:
                     f"Skipping {provider} due to missing {provider_cfg['api_key_env']}"
                 )
                 continue
-            # One retry for a passing 429 / 5xx; the next model is a better bet than a third try.
+            # No retries: after a 429, 5xx or stall the next model is a better bet than the same one.
             client = AsyncOpenAI(
-                api_key=api_key, base_url=provider_cfg["base_url"], timeout=CLOUD_TIMEOUT, max_retries=1
+                api_key=api_key, base_url=provider_cfg["base_url"], timeout=CLOUD_TIMEOUT, max_retries=0
             )
             self.clients.append(
                 {"client": client, "model": c["model"], "provider": provider}
             )
+
+    def drop_answering(self) -> Optional[str]:
+        """Skip the model whose reply just failed for the rest of this run.
+
+        Returns its name, or None when no model answered or none is left to try.
+        """
+        index, self.answering = self.answering, None
+        if index is None:
+            return None
+        self.dropped.add(index)
+        if len(self.dropped) >= len(self.clients):
+            return None
+        config = self.clients[index]
+        return f"{config['provider']} {config['model']}"
 
     async def create(self, *, think: bool = False, **kwargs: Any) -> Any:
         """OpenAI ``chat.completions.create`` with fallback across providers.
@@ -393,6 +414,9 @@ class FallbackChatCompletions:
             is_local = config["provider"] == "local_vllm"
             has_fallback = index < len(self.clients) - 1
 
+            if index in self.dropped:
+                failures.append(f"{name}: its reply failed earlier in this run")
+                continue
             if is_local and has_fallback and not await local_health.usable(model):
                 failures.append(f"{name}: unreachable")
                 continue
@@ -413,6 +437,7 @@ class FallbackChatCompletions:
                 response = await client.chat.completions.create(**call_kwargs)
                 if is_local:
                     local_health.mark_ok()
+                self.answering = index
                 return response
             except (RateLimitError, APIError, InternalServerError) as e:
                 if is_local and _is_local_outage(e):

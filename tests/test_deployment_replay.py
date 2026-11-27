@@ -123,6 +123,18 @@ def test_type_changes_and_steps_that_changed_nothing_still_run_live(client):  # 
     assert out[FEATURES].iloc[-1].notna().all()
 
 
+def test_robust_outlier_drop_keeps_unmeasured_rows_and_replays(client):  # noqa: F811
+    user = new_user()
+    v = upload(client, user, body=plant_csv())["dataset_version_id"]
+    v = step(client, user, v, "convert_types", columns=["time"], target_type="datetime")
+    out = run_tool(client, user, v, "remove_outliers", columns=["feed", "quality"], method="robust_z")
+    # The four rows in five without a lab value stay (dropping them would leave 120).
+    assert "rows 600 → 597" in out["message"], out["message"]
+    compiled = client.portal.call(compile_for, out["active_dataset_version_id"], ["feed", "temp"])
+    drop = next(s for s in compiled.steps if s.action == "remove_outliers")
+    assert drop.kept and drop.verified, (drop.title, drop.detail)
+
+
 def wide_csv() -> bytes:
     frame = pd.read_csv(__import__("io").BytesIO(plant_csv(n=500, seed=11)))
     frame.loc[[10, 11, 300], "pressure"] = np.nan

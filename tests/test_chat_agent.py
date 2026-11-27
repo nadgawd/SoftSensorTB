@@ -187,10 +187,13 @@ class ScriptedClient:
         chunks = self.rounds.pop(0)
         if isinstance(chunks, Exception):
             raise chunks
+        chunks, broken = chunks if isinstance(chunks, tuple) else (chunks, None)
 
         async def gen():
             for c in chunks:
                 yield c
+            if broken is not None:
+                raise broken
         return gen()
 
 
@@ -409,6 +412,26 @@ def test_summary_of_earlier_work_is_not_retracted(monkeypatch, question):
     assert "retract" not in [e["event"] for e in events]
     assert len(client.prompts) == 1
     assert "".join(e["data"] for e in events if e["event"] == "token") == summary
+
+
+def test_a_reply_that_breaks_off_mid_stream_is_redone_by_the_next_model(monkeypatch):
+    rejected = RuntimeError("tool call validation failed: /method: expected string, but got boolean")
+    client = ScriptedClient([
+        ([_chunk("Removing outliers")], rejected),
+        [_chunk(tool=(0, "c1", "remove_outliers", '{"method": "robust_z", "view": null}'))],
+        [_chunk("Removed them.")],
+    ])
+    dropped = []
+    client.chat.completions.drop_answering = lambda: dropped.append(1) or "groq qwen/qwen3.8-27b"
+    events, dispatched = _run_agent(monkeypatch, client, "remove outliers")
+    kinds = [e["event"] for e in events]
+
+    assert dropped == [1] and dispatched == ["remove_outliers"]
+    assert kinds.index("retract") < kinds.index("tool_start")
+    status = next(e["data"] for e in events if e["event"] == "status" and "broke off" in e["data"])
+    assert status.startswith("groq qwen/qwen3.8-27b broke off its reply (tool call validation failed")
+    assert "".join(e["data"] for e in events if e["event"] == "token").endswith("Removed them.")
+    assert "API error" not in "".join(e["data"] for e in events if e["event"] == "token")
 
 
 def test_claim_check_runs_once_so_a_stubborn_model_cannot_loop(monkeypatch):

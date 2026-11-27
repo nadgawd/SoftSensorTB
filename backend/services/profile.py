@@ -139,15 +139,24 @@ def _flat_share(values: np.ndarray) -> tuple[float, int]:
     return in_long / len(finite), longest
 
 
-def _outliers(values: np.ndarray) -> int:
+def robust_scale(values: np.ndarray) -> Optional[tuple[float, float]]:
+    """(median, robust SD = MAD × 1.4826) of the readings; None for under 10 readings or no spread."""
     finite = values[~np.isnan(values)]
     if len(finite) < 10:
+        return None
+    median = float(np.median(finite))
+    scale = float(np.median(np.abs(finite - median)) * 1.4826)
+    return (median, scale) if scale > 0 else None
+
+
+def count_outliers(values: np.ndarray) -> int:
+    """Readings beyond OUTLIER_Z robust SD of the median: the count the Data quality step shows."""
+    robust = robust_scale(values)
+    if robust is None:
         return 0
-    median = np.median(finite)
-    mad = np.median(np.abs(finite - median)) * 1.4826
-    if mad == 0:
-        return 0
-    return int(np.sum(np.abs(finite - median) / mad > OUTLIER_Z))
+    median, scale = robust
+    finite = values[~np.isnan(values)]
+    return int(np.sum(np.abs(finite - median) / scale > OUTLIER_Z))
 
 
 def _column_profile(name: str, series: pd.Series, *, is_target: bool, is_time: bool, n: int) -> dict[str, Any]:
@@ -202,7 +211,7 @@ def _column_profile(name: str, series: pd.Series, *, is_target: bool, is_time: b
             col.update(flat_share=flat, longest_run=longest)
             if flat >= STUCK_SHARE_WARNING and unique > 1:
                 flag("warning", f"possibly stuck: {flat:.0%} of readings in flat runs (longest {longest})")
-        n_out = _outliers(values)
+        n_out = count_outliers(values)
         col["outliers"] = n_out
         if n_out:
             flag("warning", f"{n_out} outlier{'s' if n_out != 1 else ''} (beyond {OUTLIER_Z:g} robust SD)")
